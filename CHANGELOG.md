@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.14.0](https://github.com/sazardev/wr/compare/v0.13.1...v0.14.0) (2026-12-10)
+
+
+### Features
+
+* page notes, link precaching, more search engines and a performance pass ([6ad26f1](https://github.com/sazardev/wr/commit/6ad26f119d8c9df2408843147e21b0aaf99f8a2c))
+
+
+### Bug Fixes
+
+* **extract:** replace invalid UTF-8 instead of leaking it ([9b7537c](https://github.com/sazardev/wr/commit/9b7537cfc2094f6665cf58e3d0399e78f5d45f95))
+
 ## [0.13.1](https://github.com/sazardev/wr/compare/v0.13.0...v0.13.1) (2026-11-17)
 
 
