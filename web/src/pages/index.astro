@@ -12,7 +12,7 @@ const install = `curl -fsSL ${repo.installScript} | sh`;
 
 <Base
   title="wr — a reader and browser for the terminal"
-  description="wr fetches a page, extracts the article and opens it in an animated reader: formatted Markdown, syntax highlighting, links, history, bookmarks and search, from your terminal."
+  description="wr fetches a page, extracts the article and opens it in an animated reader: formatted Markdown, syntax highlighting, links, history, bookmarks, notes and search, from your terminal."
   path={Astro.url.pathname}
   bar="wr"
   current="home"
@@ -28,7 +28,9 @@ const install = `curl -fsSL ${repo.installScript} | sh`;
       <p class="wr-lead">
         A reader and browser for your terminal. It fetches a page, extracts the article and opens it
         in an animated reader: formatted Markdown, per-language code highlighting, clickable links,
-        history, bookmarks and search. One static binary, no runtime dependencies.
+        history, bookmarks, your own notes on any page and search. The links you can see are
+        preloaded in the background, so following one is instant. One static binary, no runtime
+        dependencies.
       </p>
 
       <h2>Install</h2>

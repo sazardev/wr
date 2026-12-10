@@ -116,6 +116,7 @@ you forget a key, this list tells you.
 | Note | Meaning |
 |---|---|
 | `★` | this page is bookmarked |
+| `✎ note` | this page carries a note of yours (press `a` to edit it) |
 | `● new version (r)` | the *page* changed on the site while you were reading; `r` reloads it |
 | `↑ v0.7.1 (U)` | a newer *wr* exists; `U` shows what is new and updates |
 | `↻ updating` / `✓ v0.7.1 · restart` | wr is installing the update / it is installed, restart to use it |
@@ -201,6 +202,13 @@ Notes:
   `https` and local `file` links are opened.
 - If a page fails to load you stay on the page you were reading and get a
   notice. Nothing is lost.
+- **Preloaded links.** Right after a page loads, `wr` fetches a few of the
+  links you can see — Settings → Browsing → *Preload visible links*, 5 by
+  default — in the background, so following one is instant. Preloading uses
+  the cheap path only (fetch and extract, no browser started for it) and
+  stops the moment you navigate elsewhere; a page drawn by JavaScript is
+  fetched properly when you actually open it. Set it to `0` to turn it off,
+  or raise it if you mostly follow the first links on screen.
 
 ## Going back and forward
 
@@ -231,8 +239,9 @@ with what you typed:
 
 Below the first row are suggestions: your **bookmarks (`★`)** first, then your
 **history**, that match the words you typed. Every word must appear somewhere in
-the title or the address, and up to four bookmarks plus eight recent pages are
-shown. This is how you retype less: `wr` itself learns what you read.
+the title, the address or the page's [note](#history-bookmarks-and-the-start-page),
+and up to four bookmarks plus eight recent pages are shown. This is how you
+retype less: `wr` itself learns what you read.
 
 | Key (in the address bar) | What it does |
 |---|---|
@@ -247,8 +256,10 @@ With nothing typed, the bar lists your bookmarks and recent pages — a quick wa
 back to something.
 
 **The search engine.** Settings → Browsing → *Search engine* offers DuckDuckGo
-(the default), Wikipedia and GitHub. To use anything else, put its search URL in
-the config file with `%s` where the query goes:
+(the default), Wikipedia, GitHub, Bing, Brave, Ecosia, Mojeek and Startpage.
+For anything else, choose Settings → Browsing → *Custom search URL…* and type
+its search URL with `%s` where the query goes — the panel checks that the
+placeholder is there before saving:
 
 ```toml
 search_engine = "https://example.com/search?q=%s"
@@ -267,7 +278,7 @@ way:
 
 | Key (in either panel) | What it does |
 |---|---|
-| type | filter the list (all words must match the title or address) |
+| type | filter the list (all words must match the title, address or note) |
 | `↑` `↓` (or `Ctrl+P` `Ctrl+N`) | move |
 | `PgUp` `PgDn` | move eight at a time |
 | `Home` `End` | first / last |
@@ -393,7 +404,7 @@ are changing a key binding, `/` is a key like any other and can be bound.
 | **Footer and scrollbar** | Scrollbar, Footer, Footer rule, Shortcut hints, Reading progress, Footer notes |
 | **Mouse** | Mouse support, Copy on select, Wheel lines |
 | **Motion** | Animations (master switch), Smooth scrolling, Scroll speed, Page reveal, Panel animation, Loading wave, Typewriter notices |
-| **Browsing** | Search engine, Start page, Render JavaScript pages, Check for updates, Show what's new, Remember history, History size, Refresh in the background |
+| **Browsing** | Search engine, Custom search URL…, Start page, Render JavaScript pages, Check for updates, Show what's new, Remember history, History size, Refresh in the background, Preload visible links |
 | **Cache** | Cache pages, Keep pages for |
 | **Other** | Keyboard shortcuts…, Reset all settings… |
 
@@ -784,6 +795,7 @@ shows the keys you actually have.
 | `y` | copy the selection |
 | `Y` | copy the code block on screen |
 | `Ctrl+Y` | copy the page as Markdown |
+| `a` | add or edit a note for this page |
 
 **Links**
 
@@ -958,23 +970,27 @@ to reset those too, menu → *Keyboard shortcuts* → `R`.
 | Path | What |
 |---|---|
 | `~/.config/wr/config.toml` | your settings and key bindings |
-| `~/.cache/wr/` | the page cache |
+| `~/.cache/wr/` | the page cache (gzip-compressed entries carrying the response's HTTP validators, so a refresh costs a `304` when nothing changed) |
 | `~/.local/state/wr/history.jsonl` | your history, one JSON line per visit |
 | `~/.local/state/wr/bookmarks.json` | your bookmarks |
+| `~/.local/state/wr/notes.json` | your per-page notes |
 | `~/.local/state/wr/update.json` | the newest release seen, and which version was announced |
 
 (The config and state locations follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME`
 if you set them.) Folders are private (`0700`) and files readable only by you
 (`0600`), except the config file, which is `0644`.
 
-**Privacy:** the cache and the history store the addresses and the content of
-what you read, on your machine only. To stop it: turn off *Cache pages* and
+**Privacy:** the cache, the history and your notes store the addresses, the
+content of what you read and what you wrote about it, on your machine only. To stop it: turn off *Cache pages* and
 *Remember history* in Settings. To erase what is already there: menu → *Clear
 all cache*, the History panel (`Ctrl+X`), or delete the folders above.
 `wr --clear-cache` clears the cache from the command line.
 
-**What wr sends over the network:** the pages you open (and the web search you
-type, to the engine you chose), at most one request every 12 hours to
+**What wr sends over the network:** the pages you open, the visible links it
+preloads (off with *Preload visible links* = `0`), the web search you
+type (to the engine you chose), and — when refreshing a cached page — its
+`ETag`/`Last-Modified` validators so an unchanged page answers bodyless.
+Then at most one request every 12 hours to
 `api.github.com` to look for a newer release (off with *Check for updates*), and,
 for a page drawn by JavaScript, whatever that page's own scripts request while a
 headless browser renders it (off with *Render JavaScript pages*). Nothing else,

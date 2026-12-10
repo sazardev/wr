@@ -23,7 +23,8 @@ target ─► normalizeInput ─► load ─► toMarkdown ─► renderDoc ─�
 1. **Resolve.** `normalizeInput(in, engine)` (`nav.go`) decides what an entry
    is: an `http(s)://`/`file://` URL, a local path (always `file://`), a
    `looksLikeHost` shorthand, or search words through the configured engine
-   (`engineTemplate`, duckduckgo/wikipedia/github or a custom `%s` URL).
+   (`engineTemplate`: duckduckgo, wikipedia, github, bing, brave, ecosia,
+   mojeek, startpage, or a custom `%s` URL edited in Settings or the config).
 2. **Load.** `load(src)` → `loadFrom(src, fetchURL)` (`fetch.go`; `loadWith` is
    the same with a plain `fetcher` injected, which is why extraction is
    testable without a network): fetch (20 s timeout, one retry on a reset or a
@@ -39,7 +40,13 @@ target ─► normalizeInput ─► load ─► toMarkdown ─► renderDoc ─�
    the whole process group killed on timeout, output capped, images off,
    skipped when `render_js` is off), else the page's own summary under a
    notice. On success it writes the cache when it is
-   an http page, except for a bare shell.
+   an http page, except for a bare shell. When the cache entry carries HTTP
+   validators (`ETag`/`Last-Modified`, stored in its header), the fetch is
+   conditional: a `304` (`errNotModified`) is answered from the cached
+   Markdown and renews the entry's age instead of re-downloading and
+   re-extracting. Validators are dropped when the kept Markdown came from
+   the alternate/AMP version or the headless render, since they describe
+   the original response, not that content.
 3. **Extract.** `toMarkdown` (`convert.go`): `collectHints` first saves what a
    shell page says outside its body (`<noscript>`, description, JSON-LD); then
    `pickRoot` scores `<article>`/`<main>`/`[role=main]`/`<body>` by text weight,
@@ -72,7 +79,12 @@ target ─► normalizeInput ─► load ─► toMarkdown ─► renderDoc ─�
    through `startNav`/`loadCmd`; the pages of the session also live in a small
    in-memory LRU (`page_memory.go`), so back and forward do not touch the disk.
    An overtaken load is dropped by id, and a
-   failed load never replaces the page on screen. `newModel` + `Update` +
+   failed load never replaces the page on screen. After a page commits,
+   `precacheCmd` fetches up to `precache_links` of the links visible on
+   screen through the cheap path only (`fetchURL` + `convert` + cache; no
+   alternate chase, no headless browser), checking an atomic copy of the
+   navigation id between downloads so leaving the page stops the queue.
+   `newModel` + `Update` +
    `render()` work with no terminal at all — that single property is what makes
    the deterministic UI tests and the agent sessions in `mcp_session.go`
    possible.
@@ -99,7 +111,7 @@ maintain.
 | `main.go` | CLI entry: flags → config → `runTUI`, `--md`/pipe output (`NO_COLOR` aware), `--update`, `--mcp`, `--eval` |
 | `cli.go` | the flag table (`parseArgs` is driven by `flagDefs`) |
 | `config.go` | `Config`, defaults, commented TOML load/save, `normalize` |
-| `fetch.go` | `fetchURL` (final URL, retry, readable errors), `load`, `loadFrom`, `loadWith`, charset → UTF-8 |
+| `fetch.go` | `fetchURL` (final URL, retry, readable errors, conditional requests), `load`, `loadFrom`, `loadWith`, charset → UTF-8 |
 | `convert.go` | media-type dispatch, HTML → Markdown, `sanitize`, `stripLinks` |
 | `extract.go` | root picking, chrome and hidden dropping, headings, anchors/cards, code lines, table flattening, crumbs, dedupe |
 | `shell.go` | JS-shell detection, the page's own summary (`collectHints`), the notice, advertised text versions |
@@ -108,14 +120,14 @@ maintain.
 | `update.go`, `update_ui.go` | the update check, the verified self-update, the release notes; the update window, footer chip and menu entry |
 | `render.go` | Markdown → ANSI, `Doc`, `LinkSpan`, link positions |
 | `nav.go` | input resolution, link resolution, the start page |
-| `browse.go` | navigation, links/focus/hints, address bar, history and bookmark panels |
+| `browse.go` | navigation, links/focus/hints, address bar, history/bookmark panels (ordering, notes), visible-link precaching |
 | `tui.go` | the model: `Update`, `View`/`render`, geometry, scroll, footer, toasts |
 | `keys.go` | actions, default bindings, keymap build/override |
 | `search.go` | in-page search (smart-case) and highlight spans |
 | `selection.go` | mouse selection, `Y` code-block copy, OSC 52 + external clipboard |
 | `overlays.go`, `settings.go`, `theme.go`, `style.go`, `anim.go`, `braille.go` | panels, live settings, palette, SGR, springs, glyphs |
 | `panelfilter.go` | the `/` filter shared by the menu, Settings, shortcuts and the section index (`m.sel` stays the real index; the selection steps over hidden entries) |
-| `store.go`, `cache.go` | history/bookmarks JSON; the sha256-keyed Markdown cache |
+| `store.go`, `cache.go` | history/bookmarks/notes JSON (history parsed once, cached by file identity); the sha256-keyed, gzip-compressed Markdown cache with HTTP validators |
 | `page_memory.go`, `render_cache.go` | the session page LRU and the rendered-document LRU |
 | `mcp*.go`, `eval.go` | the agent harness: MCP server, headless sessions, eval scenarios |
 | `web/` | the docs site (Astro, separate build) |
@@ -127,9 +139,10 @@ maintain.
 | What | Path | Format |
 |---|---|---|
 | config | `~/.config/wr/config.toml` (`os.UserConfigDir`) | commented TOML, atomic write, 0644 |
-| cache | `~/.cache/wr/` (`os.UserCacheDir`) | one file per page: `wr-cache 2 <unix> <src>` + Markdown, 0600 |
+| cache | `~/.cache/wr/` (`os.UserCacheDir`) | one file per page: `wr-cache 3 <unix> <etag64\|-> <lastmod64\|-> <src>` + gzip(Markdown), 0600 (v2 plain entries still read) |
 | history | `~/.local/state/wr/history.jsonl` (`XDG_STATE_HOME`) | one JSON object per visit (`{"u","t","a"}`), 0600 |
 | bookmarks | `~/.local/state/wr/bookmarks.json` | JSON array, 0600 |
+| notes | `~/.local/state/wr/notes.json` | JSON object url → `{"t","a"}`, 0600 |
 | update memory | `~/.local/state/wr/update.json` | `{checked, failed, latest, notified, seen}`, 0600 |
 
 State is hand-rolled XDG (`XDG_STATE_HOME`), config and cache use Go's
