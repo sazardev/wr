@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
@@ -231,7 +232,10 @@ func toMarkdown(page []byte, src string) (string, error) {
 	if title != "" && !hasTitleHeading(text) {
 		text = "# " + title + "\n\n" + text
 	}
-	return text, nil
+	// the title and the fallback hints come from the page too and were not
+	// part of the text sanitized above: run the guard once more over the
+	// finished document (a fast no-op when it is already clean)
+	return sanitize(text), nil
 }
 
 // leadingRule is the thematic break some generators leave right under the title.
@@ -248,11 +252,17 @@ func sanitize(s string) string {
 		return r != '\t' && r != '\n' && (r < 0x20 || (r >= 0x7f && r <= 0x9f))
 	}
 	clean := true
-	for _, r := range s {
-		if bad(r) {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		// an invalid byte decodes as RuneError with size 1 (a real U+FFFD is
+		// 3 bytes): it is not a control character, but it must not pass
+		// through untouched either, or the text handed to the terminal and
+		// the renderer would not be valid UTF-8.
+		if (r == utf8.RuneError && size == 1) || bad(r) {
 			clean = false
 			break
 		}
+		i += size
 	}
 	if clean {
 		return s
