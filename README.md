@@ -75,8 +75,13 @@ wr                          # the start page: your bookmarks and recent pages
   engine are one setting away). It suggests your bookmarks and history as you
   type. `localhost:3000`, private addresses and `.local` names default to `http://`.
 - **History** (`v`) and **bookmarks** (`'`, toggle the current page with `*`).
-  Filter by typing, open with `Enter`, remove with `Ctrl+D`. A star in the footer
+  Filter by typing, open with `Enter`, remove with `Ctrl+D`, sort them with
+  `Ctrl+S` (recent, title, address, oldest). A star in the footer
   shows a bookmarked page.
+- **Notes** (`a`): a free-text note pinned to the page you are reading. It
+  shows in History, Bookmarks and the start page (and a `✎ note` chip in the
+  footer), and you can write or edit it from the panels too (`Ctrl+A` on a
+  row). Emptying it deletes it; notes live in `~/.local/state/wr/notes.json`.
 - **A start page** (`~`, or just run `wr`) listing your bookmarks and recent
   pages as links. Make any page your homepage from Settings.
 - **In-page links** (`#section`) jump to the matching heading. Search-engine
@@ -260,6 +265,7 @@ These are the defaults; every one can be rebound.
 | `Tab` `Shift+Tab` | focus the next / previous link; `Enter` opens it |
 | `f` | label the links on screen, type a label to follow it |
 | `v` / `'` / `*` | history / bookmarks / bookmark this page |
+| `a` | add or edit a note for this page (in the panels: `Ctrl+A` on a row, `Ctrl+S` sorts) |
 | `~` | the start page |
 | `x` | open this page in your browser |
 | `j` `k` / `↓` `↑` | one line |
@@ -333,7 +339,8 @@ and the defaults are used).
 | `animations` | `true` | master switch for all animations |
 | `anim_scroll` `anim_reveal` `anim_panels` `anim_loading` `anim_notices` | `true` | each animation on its own |
 | `scroll_speed` | `"normal"` | `slow`, `normal` or `fast` |
-| `search_engine` | `"duckduckgo"` | `duckduckgo`, `wikipedia`, `github`, or your own URL with `%s` |
+| `search_engine` | `"duckduckgo"` | `duckduckgo`, `wikipedia`, `github`, `bing`, `brave`, `ecosia`, `mojeek`, `startpage`, or your own URL with `%s` (Settings → Custom search URL…) |
+| `precache_links` | `5` | visible links to preload in the background after a page loads (0=off, max 20) |
 | `homepage` | `""` | page to open when you run `wr` with no address; empty = the start page |
 | `history` | `true` | remember the pages you visit |
 | `history_limit` | `1000` | how many visits to keep |
@@ -360,7 +367,10 @@ the menu.
 ## Cache
 
 A page you already read opens **instantly** from the cache, and is refreshed in
-the background while you read.
+the background while you read. Entries are stored gzip-compressed, and the
+refresh is conditional when the server sent validators: wr asks with
+`If-None-Match` / `If-Modified-Since` first, so an unchanged page costs a
+bodyless `304` instead of a second download (and the entry's age renews).
 
 - If a newer version arrives, the footer shows `● new version (r)` and does not
   change the text under your eyes; `r` applies it.
@@ -370,6 +380,10 @@ the background while you read.
   anything half-written.
 - Clear it from the menu (this page or everything), with `wr --clear-cache`, or
   let it expire after `cache_days`.
+- **Preloaded links:** while you read, wr quietly fetches the links visible on
+  screen (`precache_links`, default 5) through the cheap path — no browser is
+  started for them — so following one is a cache hit and its later refresh is
+  a conditional request. Navigating away stops the preload queue.
 
 ## Speed
 

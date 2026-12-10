@@ -135,6 +135,67 @@ func TestSanitizeKeepsUTF8AndStripsC1Controls(t *testing.T) {
 	}
 }
 
+func TestCacheStoresCompressedWithValidators(t *testing.T) {
+	dir := isolate(t)
+	md := "# Title\n\n" + strings.Repeat("a paragraph of ordinary prose, repeated. ", 400)
+	val := validators{etag: `"v42"`, lastModified: "Wed, 09 Dec 2026 00:00:00 GMT"}
+	if err := cachePutV("https://a.test/big", md, val); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(cachePath(dir, "https://a.test/big"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Size() > int64(len(md))/3 {
+		t.Errorf("entry is %d bytes for %d of Markdown: compression is not working", fi.Size(), len(md))
+	}
+	got, _, gotVal, ok := cacheGetFull("https://a.test/big")
+	if !ok || got != md || gotVal != val {
+		t.Fatalf("round trip: ok=%v val=%+v equal=%v", ok, gotVal, got == md)
+	}
+	// the validators come from the header alone (no decompression)
+	if v := cacheValidators("https://a.test/big"); v != val {
+		t.Errorf("header-only validators: %+v, want %+v", v, val)
+	}
+	// a corrupt gzip body is a miss, not a half page
+	path := cachePath(dir, "https://a.test/big")
+	data, _ := os.ReadFile(path)
+	head, _, _ := strings.Cut(string(data), "\n")
+	_ = os.WriteFile(path, []byte(head+"\nnot gzip at all"), 0o600)
+	if _, _, ok := cacheGet("https://a.test/big"); ok {
+		t.Error("a corrupt compressed entry must be a cache miss")
+	}
+	// and a URL with a space still parses (the URL is the rest of the line)
+	if err := cachePutV("https://a.test/with space", "x", val); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, v, ok := cacheGetFull("https://a.test/with space"); !ok || v != val {
+		t.Errorf("URL with space: ok=%v val=%+v", ok, v)
+	}
+}
+
+func TestCacheReadsLegacyPlainEntries(t *testing.T) {
+	dir := isolate(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := cachePath(dir, "https://a.test/old")
+	legacy := "wr-cache 2 1700000000 https://a.test/old\n# Old\n\nplain body\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	md, saved, val, ok := cacheGetFull("https://a.test/old")
+	if !ok || md != "# Old\n\nplain body\n" || !val.none() {
+		t.Fatalf("legacy entry: ok=%v md=%q val=%+v", ok, md, val)
+	}
+	if saved.Unix() != 1700000000 {
+		t.Errorf("saved = %v", saved)
+	}
+	if v := cacheValidators("https://a.test/old"); !v.none() {
+		t.Errorf("a v2 entry has no validators, got %+v", v)
+	}
+}
+
 func TestCacheInfoIsMemoizedAndInvalidated(t *testing.T) {
 	isolate(t)
 	m := &model{cfg: defaultConfig()}

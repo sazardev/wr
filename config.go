@@ -58,6 +58,10 @@ type Config struct {
 	WhatsNew     bool   `toml:"whats_new"`     // show the release notes in a small window when there is an update
 	History      bool   `toml:"history"`
 	HistoryLimit int    `toml:"history_limit"`
+	// PrecacheLinks is how many of the links visible on screen are fetched
+	// in the background right after a page loads, so following one is
+	// instant. 0 disables preloading.
+	PrecacheLinks int `toml:"precache_links"`
 
 	// Cache
 	Cache             bool `toml:"cache"`
@@ -77,7 +81,7 @@ func defaultConfig() Config {
 		Mouse: true, CopyOnSelect: true, WheelLines: 3,
 		Animations: true, AnimScroll: true, AnimReveal: true, AnimPanels: true,
 		AnimLoading: true, AnimNotices: true, ScrollSpeed: "normal",
-		SearchEngine: "duckduckgo", RenderJS: true, UpdateCheck: true, WhatsNew: false, History: true, HistoryLimit: 1000,
+		SearchEngine: "duckduckgo", RenderJS: true, UpdateCheck: true, WhatsNew: false, History: true, HistoryLimit: 1000, PrecacheLinks: 5,
 		Cache: true, CacheDays: 30, BackgroundRefresh: true,
 	}
 }
@@ -90,8 +94,13 @@ var (
 		"duckduckgo": "https://html.duckduckgo.com/html/?q=%s",
 		"wikipedia":  "https://en.wikipedia.org/w/index.php?search=%s",
 		"github":     "https://github.com/search?q=%s",
+		"bing":       "https://www.bing.com/search?q=%s",
+		"brave":      "https://search.brave.com/search?q=%s",
+		"ecosia":     "https://www.ecosia.org/search?q=%s",
+		"mojeek":     "https://www.mojeek.com/search?q=%s",
+		"startpage":  "https://www.startpage.com/sp/search?query=%s",
 	}
-	searchPresetNames = []string{"duckduckgo", "wikipedia", "github"}
+	searchPresetNames = []string{"duckduckgo", "wikipedia", "github", "bing", "brave", "ecosia", "mojeek", "startpage"}
 )
 
 func oneOf(v string, set []string) bool {
@@ -112,6 +121,7 @@ func (c *Config) normalize() {
 	c.WheelLines = min(max(c.WheelLines, 1), 20)
 	c.CacheDays = min(max(c.CacheDays, 1), 3650)
 	c.HistoryLimit = min(max(c.HistoryLimit, 50), 20000)
+	c.PrecacheLinks = min(max(c.PrecacheLinks, 0), 20)
 	if !oneOf(c.Links, linkModes) {
 		c.Links = d.Links
 	}
@@ -250,13 +260,14 @@ func configText(c Config) string {
 	kv("How quickly smooth scrolling catches up: \"slow\", \"normal\" or \"fast\".", "scroll_speed", tomlStr(c.ScrollSpeed))
 
 	section("Browsing")
-	kv("Where plain words go when you type them in the address bar (o): a preset\n(\"duckduckgo\", \"wikipedia\", \"github\") or your own URL with %s for the query.", "search_engine", tomlStr(c.SearchEngine))
+	kv("Where plain words go when you type them in the address bar (o): a preset\n(\"duckduckgo\", \"wikipedia\", \"github\", \"bing\", \"brave\", \"ecosia\",\n\"mojeek\", \"startpage\") or your own URL with %s for the query. The custom\nURL can also be typed from Settings (Custom search URL...).", "search_engine", tomlStr(c.SearchEngine))
 	kv("Page to open when you start wr without an address. \"\" = the start page.", "homepage", tomlStr(c.Homepage))
 	kv("Pages that draw their content with JavaScript are rendered with an installed\nChromium/Chrome (headless). Off shows only their summary.", "render_js", tomlBool(c.RenderJS))
 	kv("Look for a newer wr in the background (one request to api.github.com, at most\nevery 12 hours) and say so in the footer. WR_NO_UPDATE_CHECK=1 also turns it off.", "update_check", tomlBool(c.UpdateCheck))
 	kv("Show the release notes in a small window when a new version is found, and after\nyou update. U opens it any time.", "whats_new", tomlBool(c.WhatsNew))
 	kv("Remember the pages you visit (the History panel and address-bar suggestions).", "history", tomlBool(c.History))
 	kv("How many visits to keep (50-20000).", "history_limit", strconv.Itoa(c.HistoryLimit))
+	kv("Links visible on screen to preload in the background after a page\nloads, so following one is instant (0-20, 0 = off). Only plain\nhttp(s) pages are preloaded: script-drawn pages are fetched on demand.", "precache_links", strconv.Itoa(c.PrecacheLinks))
 
 	section("Cache")
 	kv("Keep pages on disk so a page you already read opens instantly.", "cache", tomlBool(c.Cache))

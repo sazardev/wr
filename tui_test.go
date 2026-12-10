@@ -356,14 +356,14 @@ func TestMenuNumbersAreShortcuts(t *testing.T) {
 	m := newTestModel(t, 100, 40)
 	press(m, "m")
 	v := ansi.Strip(m.render())
-	for _, want := range []string{"1  Open address", "2  Back", "5  Bookmarks", "9  Settings", "0  Keyboard shortcuts"} {
+	for _, want := range []string{"1  Open address", "2  Back", "5  Bookmarks", "9  Reload page", "0  Settings"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	press(m, "9")
+	press(m, "0")
 	if m.mode != modeSettings {
-		t.Errorf("9 must open Settings (mode %v)", m.mode)
+		t.Errorf("0 must open Settings (mode %v)", m.mode)
 	}
 }
 

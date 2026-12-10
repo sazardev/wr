@@ -239,7 +239,11 @@ func toolConfigSet(s *mcpServer, raw json.RawMessage) (any, error) {
 func visitList(vs []Visit) []map[string]any {
 	out := make([]map[string]any, 0, len(vs))
 	for _, v := range vs {
-		out = append(out, map[string]any{"url": v.URL, "title": v.Title, "at": v.At})
+		row := map[string]any{"url": v.URL, "title": v.Title, "at": v.At}
+		if v.Note != "" {
+			row["note"] = v.Note
+		}
+		out = append(out, row)
 	}
 	return out
 }

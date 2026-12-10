@@ -117,3 +117,50 @@ func TestFetchHTTPErrorStatus(t *testing.T) {
 		t.Errorf("err = %v, want an HTTP 404 error", err)
 	}
 }
+
+// A refresh of an unchanged page must cost a 304, not a re-download: the
+// second load sends the stored validators, the server answers without a
+// body, and the reader is served from the cache. When the content changes,
+// the new validators replace the old ones.
+func TestConditionalRefreshSavesTheDownload(t *testing.T) {
+	isolate(t)
+	old := cacheOn
+	cacheOn = true
+	t.Cleanup(func() { cacheOn = old })
+
+	page := func(text string) []byte {
+		return []byte("<html><head><title>T</title></head><body><article><p>" +
+			text + " " + strings.Repeat("filler words for the body. ", 20) + "</p></article></body></html>")
+	}
+	bodiesSent := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		etag := `"v1"`
+		text := "version one content"
+		if r.Header.Get("If-None-Match") == etag {
+			w.Header().Set("ETag", etag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		bodiesSent++
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Content-Type", "text/html")
+		w.Write(page(text))
+	}))
+	defer srv.Close()
+	url := srv.URL + "/page"
+
+	md1, err := loadFrom(url, fetchURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md2, err := loadFrom(url, fetchURL) // the background-refresh path
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md1 != md2 || !strings.Contains(md2, "version one content") {
+		t.Fatalf("the 304 path changed the page:\n%q\nvs\n%q", md1, md2)
+	}
+	if bodiesSent != 1 {
+		t.Fatalf("the body was downloaded %d times, want 1 (second load must be a 304)", bodiesSent)
+	}
+}

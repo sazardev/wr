@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -67,6 +69,85 @@ func fetchCmd(id int, src string, apply bool) tea.Cmd {
 	}
 }
 
+// visibleLinkURLs are the distinct http(s) links whose first span lies in
+// the lines [y, y+h) of the screen, in reading order.
+func visibleLinkURLs(doc *Doc, y, h int) []string {
+	if doc == nil || h <= 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, sp := range doc.Links {
+		if sp.Line < y || sp.Line >= y+h || sp.ID < 0 || sp.ID >= len(doc.URLs) {
+			continue
+		}
+		u := doc.URLs[sp.ID]
+		if isHTTP(u) && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// precacheCmd fetches the links visible on the page just loaded, in the
+// background and only while that page is still the current one, so
+// following a link becomes a cache hit. It deliberately uses the cheap
+// path (fetch + convert + cache, no alternate/AMP chase and no headless
+// browser): a script-drawn page is fetched properly when actually opened.
+func (m *model) precacheCmd() tea.Cmd {
+	if !m.cfg.Cache || m.cfg.PrecacheLinks <= 0 || !isHTTP(m.src) || m.doc == nil {
+		return nil
+	}
+	_, _, bodyH, _ := m.geometry()
+	var urls []string
+	for _, u := range visibleLinkURLs(m.doc, m.y, bodyH) {
+		if u == m.src {
+			continue
+		}
+		if _, ok := m.recallPage(u); ok {
+			continue // already in this session's memory: instant anyway
+		}
+		urls = append(urls, u)
+		if len(urls) >= m.cfg.PrecacheLinks {
+			break
+		}
+	}
+	if len(urls) == 0 {
+		return nil
+	}
+	m.precacheBusy = true
+	id, seq := m.navID, &m.navSeq
+	return func() tea.Msg {
+		done := 0
+		for _, u := range urls {
+			if seq.Load() != int64(id) {
+				break // the reader moved on: stop spending bandwidth
+			}
+			precacheOne(u)
+			done++
+		}
+		return precacheDoneMsg{id: id, done: done}
+	}
+}
+
+// precacheOne downloads one link the cheap way and keeps it in the cache
+// (which is also what makes the actual visit a conditional 304 later).
+func precacheOne(u string) {
+	body, ctype, final, val, err := fetchURL(u)
+	if err != nil && !errors.Is(err, errNotModified) {
+		return
+	}
+	if errors.Is(err, errNotModified) {
+		return // already cached and current
+	}
+	md, err := convert(body, final, ctype)
+	if err != nil || isShellPage(md) {
+		return
+	}
+	_ = cachePutV(u, md, val)
+}
+
 func historyCmd(src, title string, limit int) tea.Cmd {
 	return func() tea.Msg {
 		_ = historyAdd(src, title, limit)
@@ -79,6 +160,8 @@ func historyCmd(src, title string, limit int) tea.Cmd {
 func (m *model) startNav(kind navKind, target string, y int, fresh bool) tea.Cmd {
 	page, frag := splitFragment(target)
 	m.navID++
+	m.navSeq.Store(int64(m.navID))
+	m.precacheBusy = false
 	m.pending = &navReq{id: m.navID, src: page, kind: kind, y: y, frag: frag, leaving: navEntry{m.src, m.y}}
 	m.loading = true
 	m.loadErr = nil
@@ -189,6 +272,7 @@ func (m *model) commitNav(msg loadedMsg) tea.Cmd {
 	m.scroll.snap()
 	m.revealStart = m.now
 	m.bookmarked = m.src != "" && isBookmarked(m.src)
+	m.hasNote = m.src != "" && noteGet(m.src) != ""
 
 	cmds := []tea.Cmd{}
 	if m.cfg.History && m.src != "" {
@@ -197,6 +281,9 @@ func (m *model) commitNav(msg loadedMsg) tea.Cmd {
 	if msg.fromCache && isHTTP(m.src) && m.cfg.BackgroundRefresh { // refresh while you read
 		m.refreshing = true
 		cmds = append(cmds, fetchCmd(m.navID, m.src, false))
+	}
+	if cmd := m.precacheCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
 	}
 	return tea.Batch(cmds...)
 }
@@ -514,7 +601,7 @@ func (m *model) omniItems() []omniItem {
 	add := func(vs []Visit, star bool, limit int) {
 		n := 0
 		for _, v := range vs {
-			if n >= limit || seen[v.URL] || !matchesAll(visitTitle(v)+" "+v.URL, words) {
+			if n >= limit || seen[v.URL] || !matchesAll(visitTitle(v)+" "+v.URL+" "+v.Note, words) {
 				continue
 			}
 			seen[v.URL] = true
@@ -608,24 +695,55 @@ type listState struct {
 	all    []Visit
 	filter string
 	sel    int
+	sort   int // ordering mode, see sortNames
 }
 
-func (l *listState) view() []Visit {
-	words := strings.Fields(strings.ToLower(l.filter))
-	if len(words) == 0 {
-		return l.all
+// sortNames are the list orderings ctrl+s cycles through in the panels.
+var sortNames = []string{"recent first", "title A–Z", "address A–Z", "oldest first"}
+
+func sortVisits(vs []Visit, mode int) []Visit {
+	if mode == 0 || len(vs) < 2 {
+		return vs
 	}
-	var out []Visit
-	for _, v := range l.all {
-		if matchesAll(visitTitle(v)+" "+v.URL, words) {
-			out = append(out, v)
+	out := append([]Visit(nil), vs...)
+	switch mode {
+	case 1:
+		sort.SliceStable(out, func(i, j int) bool {
+			a, b := strings.ToLower(visitTitle(out[i])), strings.ToLower(visitTitle(out[j]))
+			if a != b {
+				return a < b
+			}
+			return strings.ToLower(out[i].URL) < strings.ToLower(out[j].URL)
+		})
+	case 2:
+		sort.SliceStable(out, func(i, j int) bool {
+			return strings.ToLower(out[i].URL) < strings.ToLower(out[j].URL)
+		})
+	case 3:
+		for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+			out[i], out[j] = out[j], out[i]
 		}
 	}
 	return out
 }
 
+func (l *listState) view() []Visit {
+	words := strings.Fields(strings.ToLower(l.filter))
+	var out []Visit
+	if len(words) == 0 {
+		out = l.all
+	} else {
+		for _, v := range l.all {
+			if matchesAll(visitTitle(v)+" "+v.URL+" "+v.Note, words) {
+				out = append(out, v)
+			}
+		}
+	}
+	return sortVisits(out, l.sort)
+}
+
 func (m *model) openList(kind listKind) tea.Cmd {
-	m.list = listState{kind: kind}
+	m.list = listState{kind: kind, sort: m.listSort}
 	if kind == listHistory {
 		if !m.cfg.History {
 			return m.setToast("history is turned off (Settings → Browsing)", true)
@@ -684,6 +802,18 @@ func (m *model) keyList(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.list.kind == listHistory && len(m.list.all) > 0 {
 			m.mode, m.confirm = modeConfirm, confirmHistory
 		}
+	case "ctrl+s": // cycle the ordering: recent, title, address, oldest
+		m.listSort = (m.listSort + 1) % len(sortNames)
+		m.list.sort = m.listSort
+		m.list.sel = 0
+		return m, m.setToast("sorted by "+sortNames[m.listSort], false)
+	case "ctrl+a": // note for the selected entry
+		if n == 0 {
+			return m, nil
+		}
+		v := view[min(m.list.sel, n-1)]
+		m.openPrompt(promptNote, v.URL, noteGet(v.URL), modeList)
+		return m, nil
 	case "backspace":
 		if r := []rune(m.list.filter); len(r) > 0 {
 			m.list.filter = string(r[:len(r)-1])
@@ -706,6 +836,9 @@ func (m *model) listRows() []boxRow {
 		hint := hostOf(v.URL)
 		if m.list.kind == listHistory {
 			hint += " · " + humanAge(time.Since(v.At))
+		}
+		if v.Note != "" {
+			hint += " · ✎ " + v.Note
 		}
 		rows = append(rows, boxRow{visitTitle(v), hint})
 	}

@@ -42,6 +42,7 @@ const (
 	actYank      action = "yank"
 	actCopyCode  action = "copy_code"
 	actCopyPage  action = "copy_page"
+	actNote      action = "note"
 	actMenu      action = "menu"
 	actSettings  action = "settings"
 	actUpdate    action = "update"
@@ -86,6 +87,7 @@ var actionList = []actionInfo{
 	{actYank, "Reading", "Copy the selection"},
 	{actCopyCode, "Reading", "Copy the code block on screen"},
 	{actCopyPage, "Reading", "Copy the page as Markdown"},
+	{actNote, "Reading", "Add or edit a note for this page"},
 	{actMenu, "Interface", "Menu"},
 	{actSettings, "Interface", "Settings"},
 	{actUpdate, "Interface", "Update wr / what's new"},
@@ -123,6 +125,7 @@ var defaultKeys = map[action][]string{
 	actYank:      {"y"},
 	actCopyCode:  {"Y"},
 	actCopyPage:  {"ctrl+y"},
+	actNote:      {"a"},
 	actMenu:      {"m", "?"},
 	actSettings:  {","},
 	actUpdate:    {"U"},

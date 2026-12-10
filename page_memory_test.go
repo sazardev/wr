@@ -65,22 +65,25 @@ func TestBackIsServedFromMemory(t *testing.T) {
 	m := newModel(srv.URL, cfg, false, nil)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	settle(m, m.Init())
-	if hits.Load() != 1 || m.src != srv.URL {
-		t.Fatalf("first load: hits=%d src=%q", hits.Load(), m.src)
+	// 2 requests: the page itself plus the visible /b link, precached.
+	if hits.Load() != 2 || m.src != srv.URL {
+		t.Fatalf("first load (+precache): hits=%d src=%q", hits.Load(), m.src)
 	}
 	// Remove the disk copy: what comes back must come from memory.
 	if err := cacheDelete(srv.URL); err != nil {
 		t.Fatal(err)
 	}
 	settle(m, m.startNav(navPush, srv.URL+"/b", 0, false))
-	if hits.Load() != 2 {
-		t.Fatalf("second page: hits=%d", hits.Load())
+	// Served from the precached copy, then refreshed in the background:
+	// the test server sends no validators, so the refresh downloads (3).
+	if hits.Load() != 3 {
+		t.Fatalf("second page came from the precache, hits=%d", hits.Load())
 	}
 	settle(m, m.goBack())
 	if m.src != srv.URL {
 		t.Fatalf("back went to %q", m.src)
 	}
-	if hits.Load() != 2 {
+	if hits.Load() != 3 {
 		t.Errorf("back hit the network (%d requests): it must use the session cache", hits.Load())
 	}
 	if m.doc == nil || m.doc.Heads[0].Text != "Page" {

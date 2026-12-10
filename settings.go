@@ -99,10 +99,11 @@ func actionOpt(group, label, help string, show func(m *model) string, run func(m
 }
 
 var (
-	widthValues   = []int{0, 60, 70, 80, 90, 100, 110, 120, 140, 160, 200}
-	spacingValues = []int{0, 1, 2}
-	daysValues    = []int{1, 7, 14, 30, 90, 180, 365}
-	historyValues = []int{100, 250, 500, 1000, 2000, 5000}
+	widthValues    = []int{0, 60, 70, 80, 90, 100, 110, 120, 140, 160, 200}
+	precacheValues = []int{0, 3, 5, 10, 20}
+	spacingValues  = []int{0, 1, 2}
+	daysValues     = []int{1, 7, 14, 30, 90, 180, 365}
+	historyValues  = []int{100, 250, 500, 1000, 2000, 5000}
 )
 
 func (m *model) settingsOptions() []option {
@@ -116,6 +117,23 @@ func (m *model) settingsOptions() []option {
 		}
 		return "custom"
 	}
+
+	customEngine := actionOpt(B, "Custom search URL…", "Type your own search URL with %s where the query goes, e.g. https://example.com/search?q=%s — no need to edit config.toml.",
+		nil, func(m *model) tea.Cmd {
+			prefill := m.cfg.SearchEngine
+			if _, ok := searchPresets[prefill]; ok {
+				prefill = "https://example.com/search?q=%s"
+			}
+			m.openPrompt(promptSearchEngine, "", prefill, modeSettings)
+			return nil
+		})
+	customEngine.get = func(c *Config) string {
+		if _, ok := searchPresets[c.SearchEngine]; ok {
+			return "none"
+		}
+		return c.SearchEngine
+	}
+	customEngine.reset = func(c *Config) { c.SearchEngine = defaultConfig().SearchEngine }
 
 	home := actionOpt(B, "Start page", "Enter makes the current page the one wr opens when you start it without an address. On the start page it goes back to the start page.",
 		nil, func(m *model) tea.Cmd {
@@ -174,6 +192,7 @@ func (m *model) settingsOptions() []option {
 		boolOpt(An, "Typewriter notices", "Notices typing themselves out.", func(c *Config) *bool { return &c.AnimNotices }, false),
 
 		engine,
+		customEngine,
 		home,
 		boolOpt(B, "Render JavaScript pages", "Pages drawn by scripts are rendered with an installed Chromium/Chrome (headless).", func(c *Config) *bool { return &c.RenderJS }, false),
 		boolOpt(B, "Check for updates", "Look for a newer wr in the background (one request to api.github.com, at most every 12 hours) and say so in the footer.", func(c *Config) *bool { return &c.UpdateCheck }, false),
@@ -181,6 +200,12 @@ func (m *model) settingsOptions() []option {
 		boolOpt(B, "Remember history", "Keep the pages you visit (the History panel and address-bar suggestions).", func(c *Config) *bool { return &c.History }, false),
 		listOpt(B, "History size", "How many visits to keep.", func(c *Config) *int { return &c.HistoryLimit }, historyValues, nil, false),
 		boolOpt(B, "Refresh in the background", "Refresh a cached page while you read it, and tell you if it changed.", func(c *Config) *bool { return &c.BackgroundRefresh }, false),
+		listOpt(B, "Preload visible links", "Fetch this many links you can see right now in the background, so following one is instant. Off preloads nothing.", func(c *Config) *int { return &c.PrecacheLinks }, precacheValues, func(v int) string {
+			if v == 0 {
+				return "off"
+			}
+			return fmt.Sprintf("%d links", v)
+		}, false),
 
 		boolOpt(C, "Cache pages", "Keep pages on disk so a page you already read opens instantly.", func(c *Config) *bool { return &c.Cache }, false),
 		listOpt(C, "Keep pages for", "Days before a cached page is forgotten.", func(c *Config) *int { return &c.CacheDays }, daysValues, func(v int) string { return fmt.Sprintf("%d days", v) }, false),

@@ -33,21 +33,39 @@ func load(src string) (string, error) { return loadFrom(src, fetchURL) }
 // loadWith is load with the transport injected, so tests can serve a document
 // without a network.
 func loadWith(src string, get fetcher) (string, error) {
-	return loadFrom(src, func(s string) ([]byte, string, string, error) {
+	return loadFrom(src, func(s string) ([]byte, string, string, validators, error) {
 		body, ctype, err := get(s)
-		return body, ctype, s, err
+		return body, ctype, s, validators{}, err
 	})
 }
 
 // finalFetcher is a fetcher that also reports the address the document really
-// came from, which differs from the requested one after a redirect.
-type finalFetcher func(src string) (body []byte, ctype, final string, err error)
+// came from, which differs from the requested one after a redirect, and the
+// HTTP validators (ETag / Last-Modified) of the response it received.
+type finalFetcher func(src string) (body []byte, ctype, final string, val validators, err error)
+
+// errNotModified says the server answered 304: revalidation proved the
+// cached copy current, so no body came down the wire.
+var errNotModified = errors.New("not modified")
 
 func loadFrom(src string, get finalFetcher) (string, error) {
-	body, ctype, final, err := get(src)
+	body, ctype, final, val, err := get(src)
+	if errors.Is(err, errNotModified) {
+		// a bodyless answer is only useful with the cached copy it refers
+		// to; fetchURL already checked it exists, this guards a race and
+		// injected fetchers
+		if cacheOn {
+			if md, _, ok := cacheGet(src); ok {
+				cacheTouch(src) // revalidated: the copy is fresh again
+				return md, nil
+			}
+		}
+		return "", fmt.Errorf("could not download: the server says the page is unchanged but no cached copy is left (reload to fetch it)")
+	}
 	if err != nil {
 		return "", err
 	}
+	replaced := false // the Markdown ended up coming from somewhere else
 	// links are resolved against where the page lives now, not where it was asked for
 	md, err := convert(body, final, ctype)
 	if err != nil {
@@ -61,13 +79,14 @@ func loadFrom(src string, get finalFetcher) (string, error) {
 			if alt == "" || alt == final {
 				continue
 			}
-			b2, c2, f2, err := get(alt)
+			b2, c2, f2, _, err := get(alt)
 			if err != nil {
 				continue
 			}
 			md2, err := convert(b2, f2, c2)
 			if err == nil && bodyWords(md2) > bodyWords(md) {
 				md = md2
+				replaced = true // these validators describe src, not this content
 			}
 			if !isShellPage(md) {
 				break
@@ -78,10 +97,15 @@ func loadFrom(src string, get finalFetcher) (string, error) {
 		// still bare: run its scripts in a headless browser, when there is one
 		if md2, ok := renderedMarkdown(final, md); ok {
 			md = md2
+			replaced = true
 		}
 	}
 	if cacheOn && isHTTP(src) && !isShellPage(md) { // a bare shell is not kept: it may render once a browser exists
-		_ = cachePut(src, md) // the cache is optional: if it fails, nothing happens
+		if replaced {
+			_ = cachePut(src, md) // no validators: the next refresh downloads in full
+		} else {
+			_ = cachePutV(src, md, val) // the cache is optional: if it fails, nothing happens
+		}
 	}
 	return md, nil
 }
@@ -102,7 +126,7 @@ func unsupportedType(mt string) bool {
 }
 
 func fetch(src string) ([]byte, string, error) {
-	body, ctype, _, err := fetchURL(src)
+	body, ctype, _, _, err := fetchURL(src)
 	return body, ctype, err
 }
 
@@ -145,8 +169,29 @@ func acceptLanguage() string {
 	return "en"
 }
 
-// fetchURL is fetch plus the final address after redirects.
-func fetchURL(src string) ([]byte, string, string, error) {
+// fetchURL is fetch plus the final address after redirects and the
+// response's HTTP validators. When the cache holds validators for src the
+// request is conditional: an unchanged page answers 304 (errNotModified)
+// instead of spending the bandwidth on the body again.
+func fetchURL(src string) ([]byte, string, string, validators, error) {
+	val := validators{}
+	if cacheOn && isHTTP(src) {
+		val = cacheValidators(src)
+	}
+	body, ctype, final, fresh, err := fetchOnce(src, val)
+	if errors.Is(err, errNotModified) {
+		if _, _, ok := cacheGet(src); ok {
+			return nil, "", final, fresh, errNotModified
+		}
+		// the cached copy is gone or corrupt: download in full, once
+		return fetchOnce(src, validators{})
+	}
+	return body, ctype, final, fresh, err
+}
+
+// fetchOnce downloads src once, sending val as conditional headers when it
+// has any. errNotModified means the server answered 304 to them.
+func fetchOnce(src string, val validators) ([]byte, string, string, validators, error) {
 	var r io.Reader
 	var ctype string
 	final := src
@@ -155,6 +200,12 @@ func fetchURL(src string) ([]byte, string, string, error) {
 		req.Header.Set("User-Agent", userAgent)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
 		req.Header.Set("Accept-Language", acceptLanguage())
+		if val.etag != "" {
+			req.Header.Set("If-None-Match", val.etag)
+		}
+		if val.lastModified != "" {
+			req.Header.Set("If-Modified-Since", val.lastModified)
+		}
 		resp, err := httpClient.Do(req)
 		if err != nil && transient(err) {
 			time.Sleep(400 * time.Millisecond) // a reset or a stall is often gone on the second try
@@ -163,11 +214,14 @@ func fetchURL(src string) ([]byte, string, string, error) {
 			resp, err = httpClient.Do(req2)
 		}
 		if err != nil {
-			return nil, "", src, fmt.Errorf("could not download: %s", explainNetErr(err))
+			return nil, "", src, validators{}, fmt.Errorf("could not download: %s", explainNetErr(err))
 		}
 		defer resp.Body.Close()
 		if resp.Request != nil && resp.Request.URL != nil {
 			final = resp.Request.URL.String()
+		}
+		if resp.StatusCode == http.StatusNotModified {
+			return nil, "", final, validators{}, errNotModified
 		}
 		if resp.StatusCode >= 400 {
 			who := errorPageTitle(resp.Body)
@@ -178,26 +232,31 @@ func fetchURL(src string) ([]byte, string, string, error) {
 			if hint := statusHint(resp.StatusCode); hint != "" {
 				msg += ": " + hint
 			}
-			return nil, "", final, fmt.Errorf("could not download: %s", msg)
+			return nil, "", final, validators{}, fmt.Errorf("could not download: %s", msg)
 		}
 		ctype = resp.Header.Get("Content-Type")
 		if mt := mediaType(ctype); unsupportedType(mt) {
-			return nil, ctype, final, fmt.Errorf("cannot show %s here (press x to open it in your browser)", mt)
+			return nil, ctype, final, validators{}, fmt.Errorf("cannot show %s here (press x to open it in your browser)", mt)
 		}
+		fresh := validators{etag: resp.Header.Get("ETag"), lastModified: resp.Header.Get("Last-Modified")}
 		r = io.LimitReader(resp.Body, maxBytes)
-	} else {
-		f, err := os.Open(localPath(src))
+		raw, err := io.ReadAll(r)
 		if err != nil {
-			return nil, "", src, err
+			return nil, ctype, final, validators{}, err
 		}
-		defer f.Close()
-		r = io.LimitReader(f, maxBytes)
+		return toUTF8(raw, ctype), ctype, final, fresh, nil
 	}
+	f, err := os.Open(localPath(src))
+	if err != nil {
+		return nil, "", src, validators{}, err
+	}
+	defer f.Close()
+	r = io.LimitReader(f, maxBytes)
 	raw, err := io.ReadAll(r)
 	if err != nil {
-		return nil, ctype, final, err
+		return nil, ctype, final, validators{}, err
 	}
-	return toUTF8(raw, ctype), ctype, final, nil
+	return toUTF8(raw, ctype), ctype, final, validators{}, nil
 }
 
 // toUTF8 converts a document to UTF-8 according to the header, the BOM or

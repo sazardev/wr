@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -18,6 +20,9 @@ type Visit struct {
 	URL   string
 	Title string
 	At    time.Time
+	// Note is the page's note, attached when a list is read (it lives in
+	// notes.json, not in the history/bookmarks files). Not persisted here.
+	Note string `json:"-"`
 }
 
 type visitJSON struct {
@@ -27,7 +32,7 @@ type visitJSON struct {
 }
 
 func (v Visit) json() visitJSON  { return visitJSON{v.URL, v.Title, v.At.Unix()} }
-func (j visitJSON) visit() Visit { return Visit{j.U, j.T, time.Unix(j.A, 0)} }
+func (j visitJSON) visit() Visit { return Visit{URL: j.U, Title: j.T, At: time.Unix(j.A, 0)} }
 
 func stateDir() (string, error) {
 	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
@@ -80,11 +85,70 @@ func writeAtomic(path string, data []byte) error {
 
 // ---- history ----
 
-func readHistory() []Visit {
+// The history file is append-only and read whole for every panel, every
+// address-bar suggestion and every recorded visit: parsing thousands of
+// JSON lines each time cost ~8 ms with 5,000 entries. The parsed entries
+// are cached and keyed by the file's identity (size, mtime and inode —
+// writeAtomic renames, so the inode changes on every rewrite), which makes
+// any write anywhere invalidate the cache on its own. Callers get a copy:
+// several of them mutate the slice they are given.
+type histKey struct {
+	size     int64
+	modNano  int64
+	ino, dev uint64
+}
+
+var (
+	histCacheMu  sync.Mutex
+	histCacheKey histKey
+	histCacheVs  []Visit
+	histCacheOK  bool
+)
+
+func histKeyOf(fi os.FileInfo) histKey {
+	k := histKey{size: fi.Size(), modNano: fi.ModTime().UnixNano()}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		k.ino, k.dev = uint64(st.Ino), uint64(st.Dev)
+	}
+	return k
+}
+
+// readHistoryShared returns the cached entries themselves: read-only
+// callers (the history panel) skip the per-call copy. Never mutate the
+// result; readHistory is the copying variant for the mutating callers.
+func readHistoryShared() []Visit {
 	path, err := statePath("history.jsonl")
 	if err != nil {
 		return nil
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	key := histKeyOf(info)
+	histCacheMu.Lock()
+	if histCacheOK && histCacheKey == key {
+		vs := histCacheVs
+		histCacheMu.Unlock()
+		return vs
+	}
+	histCacheMu.Unlock()
+
+	vs := readHistoryFile(path)
+	if info2, err := os.Stat(path); err == nil && histKeyOf(info2) == key {
+		histCacheMu.Lock()
+		histCacheVs, histCacheKey, histCacheOK = vs, key, true
+		histCacheMu.Unlock()
+		return histCacheVs
+	}
+	return vs
+}
+
+func readHistory() []Visit {
+	return append([]Visit(nil), readHistoryShared()...)
+}
+
+func readHistoryFile(path string) []Visit {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -136,7 +200,7 @@ func historyAdd(url, title string, limit int) error {
 		}
 		return nil
 	}
-	v := Visit{url, title, time.Now()}
+	v := Visit{URL: url, Title: title, At: time.Now()}
 	if len(vs)+1 > limit*2 {
 		vs = append(vs, v)
 		return writeHistory(vs[len(vs)-limit:])
@@ -160,8 +224,8 @@ func historyAdd(url, title string, limit int) error {
 
 // historyList is the history, most recent first, one entry per page.
 func historyList() []Visit {
-	vs := readHistory()
-	seen := map[string]bool{}
+	vs := readHistoryShared() // read-only here: no copy needed
+	seen := make(map[string]bool, len(vs))
 	var out []Visit
 	for i := len(vs) - 1; i >= 0; i-- {
 		if !seen[vs[i].URL] {
@@ -169,7 +233,20 @@ func historyList() []Visit {
 			out = append(out, vs[i])
 		}
 	}
-	return out
+	return attachNotes(out)
+}
+
+// attachNotes fills in each visit's Note from notes.json (one small read
+// for a whole list).
+func attachNotes(vs []Visit) []Visit {
+	notes := notesMap()
+	if len(notes) == 0 {
+		return vs
+	}
+	for i := range vs {
+		vs[i].Note = notes[vs[i].URL]
+	}
+	return vs
 }
 
 func historyDelete(url string) error {
@@ -246,7 +323,7 @@ func bookmarkList() []Visit {
 	for i, j := 0, len(vs)-1; i < j; i, j = i+1, j-1 {
 		vs[i], vs[j] = vs[j], vs[i]
 	}
-	return vs
+	return attachNotes(vs)
 }
 
 func isBookmarked(url string) bool {
@@ -266,7 +343,7 @@ func bookmarkToggle(url, title string) (added bool, err error) {
 			return false, writeBookmarks(append(vs[:i:i], vs[i+1:]...))
 		}
 	}
-	return true, writeBookmarks(append(vs, Visit{url, title, time.Now()}))
+	return true, writeBookmarks(append(vs, Visit{URL: url, Title: title, At: time.Now()}))
 }
 
 func bookmarkDelete(url string) error {
@@ -278,6 +355,84 @@ func bookmarkDelete(url string) error {
 		}
 	}
 	return writeBookmarks(kept)
+}
+
+// ---- page notes ----
+//
+// One free-text note per page, kept in notes.json (url -> {text, when}).
+// Notes are not visit state: they outlive history trimming and attach to
+// whatever list shows the page. An empty note deletes the entry.
+
+type noteEntry struct {
+	Text string `json:"t"`
+	At   int64  `json:"a"`
+}
+
+func readNotes() map[string]noteEntry {
+	path, err := statePath("notes.json")
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var m map[string]noteEntry
+	if json.Unmarshal(data, &m) != nil {
+		return nil
+	}
+	return m
+}
+
+// notesMap is url -> note text, for attaching to a whole list at once.
+func notesMap() map[string]string {
+	raw := readNotes()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for url, e := range raw {
+		if e.Text != "" {
+			out[url] = e.Text
+		}
+	}
+	return out
+}
+
+// noteGet returns the note of one page ("" when it has none).
+func noteGet(url string) string {
+	if url == "" {
+		return ""
+	}
+	return readNotes()[url].Text
+}
+
+// noteSet saves (or, with empty text, removes) a page's note.
+func noteSet(url, text string) error {
+	if mcpReadOnly {
+		return errReadOnly
+	}
+	if url == "" {
+		return nil
+	}
+	notes := readNotes()
+	if notes == nil {
+		notes = map[string]noteEntry{}
+	}
+	if text == "" {
+		delete(notes, url)
+	} else {
+		notes[url] = noteEntry{Text: text, At: time.Now().Unix()}
+	}
+	if err := ensureStateDir(); err != nil {
+		return err
+	}
+	path, err := statePath("notes.json")
+	if err != nil {
+		return err
+	}
+	data, _ := json.MarshalIndent(notes, "", "  ")
+	return writeAtomic(path, data)
 }
 
 // humanAge is a short "how long ago" for lists.

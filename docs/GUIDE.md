@@ -274,10 +274,18 @@ way:
 | `Enter` | open the page |
 | `Ctrl+D` | remove the selected entry |
 | `Ctrl+X` | (history only) clear everything, after asking |
+| `Ctrl+S` | cycle the ordering: recent first, title A–Z, address A–Z, oldest first |
+| `Ctrl+A` | add or edit the selected page's note |
 | `Esc` | close |
 
 **To bookmark** the page you are reading press `*`; press it again to remove it.
 A bookmarked page shows `★` in the footer notes.
+
+**Notes.** Press `a` while reading to pin a free-text note to the page (or
+`Ctrl+A` on a panel row). Notes show in History, Bookmarks and the start
+page, chip as `✎ note` in the footer, and are searchable from the panels
+and the address bar. Emptying a note deletes it. They live in
+`~/.local/state/wr/notes.json`, independent of history trimming.
 
 **The start page** is what `wr` opens with no address (or when you press `~`).
 It is a real page: your bookmarks (up to 12) and recent pages (up to 15) as
@@ -829,7 +837,8 @@ this can be changed live from Settings.
 | `anim_loading` | `true` | bool | the braille wave while a page downloads |
 | `anim_notices` | `true` | bool | notices typing themselves out |
 | `scroll_speed` | `"normal"` | `slow` `normal` `fast` | how quickly scrolling catches up |
-| `search_engine` | `"duckduckgo"` | `duckduckgo` `wikipedia` `github`, or a URL with `%s` | where plain words go |
+| `search_engine` | `"duckduckgo"` | `duckduckgo` `wikipedia` `github` `bing` `brave` `ecosia` `mojeek` `startpage`, or a URL with `%s` (editable in Settings → Custom search URL…) | where plain words go |
+| `precache_links` | `5` | 0–20 | visible links preloaded in the background after a page loads; `0` = off |
 | `homepage` | `""` | an address or a file | what `wr` opens with no address; `""` = the start page |
 | `render_js` | `true` | bool | render pages drawn by JavaScript with an installed Chromium/Chrome |
 | `update_check` | `true` | bool | look for a newer wr in the background (at most every 12 hours) |

@@ -125,6 +125,13 @@ type menuItem struct {
 	run                      func(m *model) tea.Cmd
 }
 
+func noteMenuLabel(m *model) string {
+	if m.hasNote {
+		return "Edit this page's note"
+	}
+	return "Add a note for this page"
+}
+
 func (m *model) menuItems() []menuItem {
 	pages, size := m.cacheInfo()
 	k := func(a action) string { return keyHint(&m.cfg, a) }
@@ -141,6 +148,7 @@ func (m *model) menuItems() []menuItem {
 		{"Navigate", "History…", k(actHistory), "Everything you have read. Filter it, open it, remove it.", func(m *model) tea.Cmd { return m.openList(listHistory) }},
 		{"Navigate", "Bookmarks…", k(actBookmarks), "The pages you starred, ready to open.", func(m *model) tea.Cmd { return m.openList(listBookmarks) }},
 		{"This page", bookmark, k(actBookmark), bookmarkDesc, func(m *model) tea.Cmd { return m.toggleBookmark() }},
+		{"This page", noteMenuLabel(m), k(actNote), "Your note stays with this page in History, Bookmarks and the start page. Empty deletes it.", func(m *model) tea.Cmd { return m.openNotePrompt() }},
 		{"This page", "Section index", k(actIndex), "Jump by heading without scrolling.", func(m *model) tea.Cmd { return m.openTOC() }},
 		{"This page", "Reload page", k(actReload), "Fetch this page again, or apply the newer version waiting.", func(m *model) tea.Cmd { return m.reload() }},
 		{"wr", "Settings…", k(actSettings), "Layout, footer, mouse, motion, browsing and cache — all live.", func(m *model) tea.Cmd { m.mode, m.sel = modeSettings, 0; return nil }},
@@ -417,14 +425,50 @@ func (m *model) omniBox() []string {
 	return box("Open", append(rows[:1], vis...), sel+1, width)
 }
 
+// ---- text prompt (a page note, a custom search URL) ----
+
+func (m *model) promptBox() []string {
+	width := m.panelWidth(76)
+	title := "Note"
+	placeholder := "write a note for this page (empty deletes it)"
+	help := "enter save · esc cancel · empty deletes the note"
+	if m.promptKind == promptSearchEngine {
+		title = "Custom search URL"
+		placeholder = "https://example.com/search?q=%s"
+		help = "enter save · esc cancel · %s is replaced by the query"
+	}
+	if m.promptFor != "" {
+		title += " — " + hostOf(m.promptFor)
+	}
+	text := m.promptText
+	// keep the tail visible: the newest text is what is being typed
+	if ansi.StringWidth(text) > width-10 {
+		r := []rune(text)
+		for len(r) > 0 && ansi.StringWidth(string(r)) > width-12 {
+			r = r[1:]
+		}
+		text = "…" + string(r)
+	}
+	prompt := acc("›") + " " + text + cursor()
+	if m.promptText == "" {
+		prompt = acc("›") + " " + cursor() + dim(" "+placeholder)
+	}
+	rows := []boxRow{{prompt, ""}}
+	rows = append(rows, helpRows(help, width-4)...)
+	return box(title, rows, -1, width)
+}
+
 // ---- history and bookmarks ----
 
 func (m *model) listBox() []string {
 	width := m.panelWidth(90)
 	title := "History"
-	help := "enter open · ctrl+d remove · ctrl+x clear all"
+	help := "enter open · ctrl+d remove · ctrl+x clear · ctrl+s sort · ctrl+a note"
 	if m.list.kind == listBookmarks {
-		title, help = "Bookmarks", "enter open · ctrl+d remove"
+		title, help = "Bookmarks", "enter open · ctrl+d remove · ctrl+s sort · ctrl+a note"
+	}
+	if m.list.sort > 0 && m.list.sort < len(sortNames) {
+		title += " · " + sortNames[m.list.sort]
 	}
 	prompt := acc("/") + " " + m.list.filter + cursor()
 	if m.list.filter == "" {

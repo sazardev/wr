@@ -283,17 +283,23 @@ func startPageMD(c *Config, bookmarks, recent []Visit) string {
 	var b strings.Builder
 	b.WriteString("# wr\n\n")
 	fmt.Fprintf(&b, "A reader mode for your terminal. Press `%s` to open an address or search the web, and `%s` for the menu.\n\n", open, menu)
+	noteSuffix := func(v Visit) string {
+		if strings.TrimSpace(v.Note) == "" {
+			return ""
+		}
+		return " — ✎ " + mdEscape(strings.Join(strings.Fields(v.Note), " "))
+	}
 	if len(bookmarks) > 0 {
 		b.WriteString("## Bookmarks\n\n")
 		for _, v := range bookmarks[:min(len(bookmarks), 12)] {
-			fmt.Fprintf(&b, "- [%s](<%s>)\n", mdEscape(visitTitle(v)), v.URL)
+			fmt.Fprintf(&b, "- [%s](<%s>)%s\n", mdEscape(visitTitle(v)), v.URL, noteSuffix(v))
 		}
 		b.WriteString("\n")
 	}
 	if len(recent) > 0 {
 		b.WriteString("## Recent\n\n")
 		for _, v := range recent[:min(len(recent), 15)] {
-			fmt.Fprintf(&b, "- [%s](<%s>)\n", mdEscape(visitTitle(v)), v.URL)
+			fmt.Fprintf(&b, "- [%s](<%s>)%s\n", mdEscape(visitTitle(v)), v.URL, noteSuffix(v))
 		}
 		b.WriteString("\n")
 	}

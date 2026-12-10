@@ -166,6 +166,68 @@ What changed:
    reset when the cache is cleared), which keeps the disk bounded without
    taxing every page load.
 
+## The compression, conditional-download and search pass of 2026-12-09
+
+Same machine class as the tables above (count=1–3); re-measure with
+`scripts/bench.sh compare` before quoting these anywhere else.
+
+| Benchmark | Before | After | Δ |
+|---|---|---|---|
+| **in-page search while typing (`BenchmarkModelSearch`)** | 21.5 ms | **~1.8 ms** | **~12×** |
+| `findMatches` (230 KB doc) | 7.1 ms | ~2.6–5.2 ms | ~1.5–2.5× |
+| history list, 5000 entries | 8.3 ms | ~1.4–2.0 ms | ~4–5× |
+| history append | ~42 µs | ~3 µs | ~14× |
+| cache put+get (26 KB page) | ~150 µs, plain on disk | ~230 µs, **⅓ the disk** | CPU +80 µs, disk −65% |
+
+What changed:
+
+1. **Search.** An ASCII fast path (byte indexes are rune indexes, folding is
+   an A–Z shift, exact queries use `strings.Index`) plus the query folded
+   once instead of per window; and typing now rescans only the lines the
+   previous query matched — a longer query can only match where its prefix
+   did — which kills the per-keystroke full-document scan.
+2. **History.** The parsed entries are cached under the file's identity
+   (size, mtime, inode), so the panel, the suggestions and every recorded
+   visit stop re-parsing thousands of JSON lines; any write invalidates by
+   changing the key. Read-only callers share the cached slice.
+3. **Cache format v3.** Bodies are gzip-compressed at BestSpeed with pooled
+   writers/readers/buffers (a fresh flate writer per put cost more in
+   allocations than the compression saved). v2 entries still read.
+4. **Conditional downloads.** Entries keep the response's `ETag` /
+   `Last-Modified`; refreshes send them and an unchanged page answers 304 —
+   no body, no re-extraction, and the entry's age renews. Not in the bench
+   table (it is network behaviour): `TestConditionalRefreshSavesTheDownload`
+   counts bodies served by a loopback server and expects exactly 1.
+
+## The notes, sorting, search engines and precache pass of 2026-12-09
+
+Current medians (`count=3`, this machine; re-run `scripts/bench.sh` before
+quoting them elsewhere). The deltas against the pre-optimisation numbers
+live in the tables above; this pass added features whose cost had to stay
+invisible:
+
+| Benchmark | Median | Notes |
+|---|---|---|
+| extract medium article (~90 KB) | 13.8 ms | unchanged: html-to-markdown bound |
+| render large doc, cold (230 KB) | 20.0 ms | unchanged: goldmark + wrap bound |
+| render cached (reopen / resize) | ~8 µs | the path precached links land on |
+| load, cache miss (fetch + write) | 13.3 ms | loopback; real WAN adds latency |
+| load, cache hit (disk) | 0.34 ms | **following a precached link** |
+| cache put+get (compressed entry) | 0.24 ms | ~⅓ the disk of the plain entry |
+| in-page search while typing | ~2 ms | was 21.5 ms before the incremental scan |
+| `findMatches` (230 KB doc) | 2.8 ms | was 7.1 ms |
+| history list 100 / 1 000 / 5 000 | 22 µs / 0.13 ms / 0.78 ms | was 0.20 / 1.6 / 8.0 ms |
+| history append | ~3 µs | was ~42 µs |
+
+**Precache effect, locally:** following a visible link without precache is
+a cache miss (~13 ms loopback, plus real network time in the wild); with
+the link preloaded it is the cache-hit path (~0.34 ms) and its background
+refresh is a conditional request. `TestPrecacheFetchesVisibleLinks`
+verifies the preload happens (and that `precache_links = 0` disables it);
+`TestConditionalRefreshSavesTheDownload` verifies the 304. The preload
+queue stops as soon as the reader navigates away, skips pages already in
+session memory, and never starts the headless browser.
+
 ## What the profiles no longer show
 
 Before, the top of a render was `ansi.wrap`, `bytes.Buffer.WriteByte` and
@@ -179,10 +241,13 @@ descending order of expected win:
    a width already rendered is now a cache hit, so this only pays on the first
    draw at each width.
 2. **A cheaper highlight path for in-page search**: only the matched lines
-   need repainting, but today the whole screen is rebuilt per keystroke (this
-   is now the dominant cost of a search, ~31 ms).
+   need repainting, but today the whole screen is rebuilt per keystroke.
+   (The scan itself was fixed in the 2026-12-09 pass above; the repaint is
+   what remains, and it is small next to 1.8 ms.)
 3. **Incremental history**: keep an index (url → offset) so a 5000-entry
-   history does not re-parse on every list.
+   history does not re-parse on every list. (Done differently in the
+   2026-12-09 pass: the whole parsed file is cached under its identity
+   instead of indexed by offset.)
 
 ## The workflow: baseline, change, compare
 

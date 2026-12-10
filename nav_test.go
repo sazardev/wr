@@ -155,7 +155,7 @@ func TestLocalPath(t *testing.T) {
 
 func TestStartPageListsBookmarksAndRecentAsLinks(t *testing.T) {
 	cfg := defaultConfig()
-	md := startPageMD(&cfg, []Visit{{"https://a.test/x", "Bookmarked [one]", time.Now()}}, []Visit{{"https://b.test", "", time.Now()}})
+	md := startPageMD(&cfg, []Visit{{URL: "https://a.test/x", Title: "Bookmarked [one]", At: time.Now()}}, []Visit{{URL: "https://b.test", At: time.Now()}})
 	for _, want := range []string{"# wr", "## Bookmarks", `[Bookmarked \[one\]](<https://a.test/x>)`, "## Recent", "[https://b.test](<https://b.test>)", "`o`", "`m`"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q in:\n%s", want, md)

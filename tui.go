@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -28,6 +29,15 @@ const (
 	modeKeys
 	modeList   // history or bookmarks
 	modeUpdate // the update / what's new window
+	modePrompt // one-line text prompt: a page note, a custom search URL
+)
+
+// promptKind says what a modePrompt prompt is editing.
+type promptKind int
+
+const (
+	promptNote promptKind = iota
+	promptSearchEngine
 )
 
 func (m mode) isPanel() bool { return m >= modeOmni }
@@ -56,9 +66,13 @@ type (
 		err   error
 		apply bool // apply when done (explicit reload) or just announce it
 	}
-	animTickMsg    time.Time
-	toastExpireMsg struct{ id int }
-	editorDoneMsg  struct{ err error }
+	animTickMsg     time.Time
+	toastExpireMsg  struct{ id int }
+	editorDoneMsg   struct{ err error }
+	precacheDoneMsg struct {
+		id   int
+		done int
+	}
 )
 
 type model struct {
@@ -84,18 +98,21 @@ type model struct {
 	input          string
 
 	// browsing
-	back, fwd  []navEntry
-	navID      int
-	pending    *navReq
-	focusID    int // keyboard-focused link (-1 = none)
-	hints      []hintLabel
-	hintInput  string
-	omni       omniState
-	list       listState
-	confirm    confirmKind
-	capture    string // action waiting for a key to bind
-	captureAdd bool
-	bookmarked bool
+	back, fwd    []navEntry
+	navID        int
+	navSeq       atomic.Int64 // navID mirrored for the precache goroutine
+	precacheBusy bool
+	pending      *navReq
+	focusID      int // keyboard-focused link (-1 = none)
+	hints        []hintLabel
+	hintInput    string
+	omni         omniState
+	list         listState
+	listSort     int // panel ordering for the next openList (ctrl+s cycles it)
+	confirm      confirmKind
+	capture      string // action waiting for a key to bind
+	captureAdd   bool
+	bookmarked   bool
 
 	fromCache  bool
 	saved      time.Time
@@ -120,6 +137,22 @@ type model struct {
 	matches []match
 	cur     int
 	searchY int // position when search typing began (to cancel)
+
+	// the modePrompt text prompt
+	promptKind promptKind
+	promptText string
+	promptFor  string // the page a note belongs to (promptNote)
+	promptBack mode   // where esc/enter return to
+
+	hasNote bool // the current page carries a note (footer chip)
+
+	// incremental search: the lines a query matched on, for the document
+	// they were found in. Typing extends the query, and a longer query can
+	// only match where its prefix already did, so keystrokes after the
+	// first rescan just those lines instead of the whole document.
+	scanQuery string
+	scanDoc   *Doc
+	scanLines []int
 
 	mouseSel selection // mouse selection (copied to the clipboard on release)
 
@@ -192,7 +225,7 @@ func (m *model) anim(flag bool) bool { return m.cfg.Animations && flag }
 // animating reports whether anything on screen is still moving, and whether it
 // needs smooth (60 fps) frames or just the slow spinner tick.
 func (m *model) animating() (active, fast bool) {
-	spinner := m.loading || m.refreshing || m.upd.phase == updBusy || m.upd.phase == updChecking
+	spinner := m.loading || m.refreshing || m.precacheBusy || m.upd.phase == updBusy || m.upd.phase == updChecking
 	_, toastDone := typed(m.toast, m.toastStart, m.now, typeSpeed)
 	switch {
 	case m.anim(m.cfg.AnimScroll) && !m.scroll.settled(),
@@ -306,8 +339,36 @@ func (m *model) rebuild() {
 
 func (m *model) refreshMatches() {
 	m.matches = nil
-	if m.doc != nil && m.query != "" {
+	if m.doc == nil || m.query == "" {
+		m.scanQuery, m.scanDoc, m.scanLines = "", nil, nil
+		m.cur = min(m.cur, max(len(m.matches)-1, 0))
+		return
+	}
+	// Extending the previous query (typing, never deleting): every match of
+	// the longer query sits on a line that matched its prefix, whatever the
+	// smart-case rule ended up being, so rescan only those lines — fully,
+	// which keeps overlapping occurrences the prefix scan skipped.
+	if m.scanDoc == m.doc && m.scanQuery != "" && len(m.query) > len(m.scanQuery) &&
+		strings.HasPrefix(m.query, m.scanQuery) && m.scanLines != nil {
+		sub := make([]string, len(m.scanLines))
+		for i, li := range m.scanLines {
+			sub[i] = m.doc.Plain[li]
+		}
+		got := findMatches(sub, m.query)
+		for i := range got {
+			got[i].line = m.scanLines[got[i].line]
+		}
+		m.matches = got
+	} else {
 		m.matches = findMatches(m.doc.Plain, m.query)
+	}
+	// the lines this query hit become the candidates for the next keystroke
+	m.scanQuery, m.scanDoc = m.query, m.doc
+	m.scanLines = m.scanLines[:0]
+	for _, mt := range m.matches {
+		if len(m.scanLines) == 0 || m.scanLines[len(m.scanLines)-1] != mt.line {
+			m.scanLines = append(m.scanLines, mt.line)
+		}
 	}
 	m.cur = min(m.cur, max(len(m.matches)-1, 0))
 }
@@ -381,6 +442,12 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.setToast("could not open "+hostOf(msg.src)+": "+msg.err.Error(), true)
 		}
 		return m, m.commitNav(msg)
+
+	case precacheDoneMsg:
+		if msg.id == m.navID {
+			m.precacheBusy = false
+		}
+		return m, nil
 
 	case fetchedMsg:
 		if msg.src != m.src {
@@ -465,6 +532,8 @@ func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case modeList:
 			m.list.filter += strings.NewReplacer("\n", " ", "\r", " ").Replace(msg.Content)
 			m.list.sel = 0
+		case modePrompt:
+			m.promptText += promptCleanText(msg.Content)
 		}
 		return m, nil
 
@@ -510,8 +579,90 @@ func (m *model) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.keyList(msg)
 	case modeUpdate:
 		return m.keyUpdate(k)
+	case modePrompt:
+		return m.keyPrompt(msg)
 	}
 	return m.keyRead(k)
+}
+
+// ---- one-line text prompt (modePrompt) ----
+
+func promptCleanText(s string) string {
+	return strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(s)
+}
+
+// openPrompt starts a modePrompt editing initial, returning to back on
+// esc/enter. Any panel filter is dropped: the prompt owns the keyboard now.
+func (m *model) openPrompt(kind promptKind, forURL, initial string, back mode) {
+	m.promptKind, m.promptFor, m.promptText, m.promptBack = kind, forURL, initial, back
+	m.pf = panelFilter{}
+	m.mode = modePrompt
+}
+
+// openNotePrompt edits the note of the current page.
+func (m *model) openNotePrompt() tea.Cmd {
+	if m.src == "" {
+		return m.setToast("open a page first, then add its note", true)
+	}
+	m.openPrompt(promptNote, m.src, noteGet(m.src), modeRead)
+	return nil
+}
+
+func (m *model) keyPrompt(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch k := msg.String(); k {
+	case "esc":
+		m.mode = m.promptBack
+	case "enter":
+		text := strings.TrimSpace(m.promptText)
+		switch m.promptKind {
+		case promptNote:
+			url := m.promptFor
+			if url == "" {
+				url = m.src
+			}
+			existed := noteGet(url) != ""
+			if err := noteSet(url, text); err != nil {
+				m.mode = m.promptBack
+				return m, m.setToast("could not save the note: "+err.Error(), true)
+			}
+			if url == m.src {
+				m.hasNote = text != ""
+			}
+			if m.promptBack == modeList { // the panel re-reads so the note shows
+				if m.list.kind == listHistory {
+					m.list.all = historyList()
+				} else {
+					m.list.all = bookmarkList()
+				}
+			}
+			m.mode = m.promptBack
+			if text == "" && existed {
+				return m, m.setToast("note removed", false)
+			}
+			if text == "" {
+				return m, nil
+			}
+			return m, m.setToast("✓ note saved", false)
+		case promptSearchEngine:
+			if !strings.Contains(text, "%s") || !(strings.HasPrefix(text, "https://") || strings.HasPrefix(text, "http://")) {
+				return m, m.setToast("a search URL needs http(s):// and %s for the query", true)
+			}
+			m.cfg.SearchEngine = text
+			m.mode = m.promptBack
+			return m, tea.Batch(m.applyConfig(false), m.setToast("✓ custom search URL saved", false))
+		}
+	case "backspace":
+		if r := []rune(m.promptText); len(r) > 0 {
+			m.promptText = string(r[:len(r)-1])
+		}
+	case "ctrl+u":
+		m.promptText = ""
+	default:
+		if msg.Text != "" {
+			m.promptText += promptCleanText(msg.Text)
+		}
+	}
+	return m, nil
 }
 
 func (m *model) keyConfirm(k string) (tea.Model, tea.Cmd) {
@@ -612,6 +763,8 @@ func (m *model) keyRead(k string) (tea.Model, tea.Cmd) {
 		return m, m.copyCodeBlock()
 	case actCopyPage:
 		return m, m.copyPageMarkdown()
+	case actNote:
+		return m, m.openNotePrompt()
 	case actOpen:
 		m.openOmni()
 	case actBack:
@@ -772,6 +925,8 @@ func (m *model) render() string {
 		body = m.compose(body, m.listBox())
 	case modeUpdate:
 		body = m.compose(body, m.updateBox())
+	case modePrompt:
+		body = m.compose(body, m.promptBox())
 	}
 	return strings.Join(append(body, m.footer()...), "\n")
 }
@@ -986,6 +1141,9 @@ func (m *model) progressText() string {
 	if m.cfg.FooterChips && m.w >= 70 {
 		if m.bookmarked {
 			chips += caution("★") + "  "
+		}
+		if m.hasNote {
+			chips += acc2("✎ note") + "  "
 		}
 		chips += m.updateChip()
 		if m.newer != "" {
